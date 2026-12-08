@@ -1,0 +1,40 @@
+"""Constants for the Audar CareMate integration."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Final
+
+DOMAIN: Final = "audar_caremate"
+
+MANUFACTURER: Final = "Audar Health"
+DEFAULT_MODEL: Final = "CareMate Health Watch"
+
+# Config entry keys
+CONF_BASE_URL: Final = "base_url"
+CONF_SCAN_INTERVAL_MINUTES: Final = "scan_interval_minutes"
+CONF_WEAR_TIMEOUT_MINUTES: Final = "wear_timeout_minutes"
+CONF_FAILURE_THRESHOLD: Final = "failure_threshold"
+
+# Watches seen on a previous successful poll, cached in the config entry so
+# that a restart during an outage still produces the alerting entities.
+CONF_KNOWN_DEVICES: Final = "known_devices"
+
+# Defaults.
+#
+# The watch measures hourly at most and uploads over NB-IoT/LTE-M, so there is
+# nothing to gain from polling the dashboard aggressively -- and plenty to lose
+# if the vendor rate-limits us.
+DEFAULT_BASE_URL: Final = "https://caremate.audarhealth.com"
+DEFAULT_SCAN_INTERVAL_MINUTES: Final = 30
+MIN_SCAN_INTERVAL_MINUTES: Final = 5
+
+# How long after the last upload we stop claiming the watch is worn, when the
+# dashboard does not give us an explicit wear flag. The watch only measures on
+# a wrist, so "it measured recently" is a decent proxy for "it is being worn".
+DEFAULT_WEAR_TIMEOUT_MINUTES: Final = 150
+
+# Consecutive failed polls before the "update problem" binary sensor turns on.
+DEFAULT_FAILURE_THRESHOLD: Final = 3
+
+REQUEST_TIMEOUT: Final = timedelta(seconds=30)

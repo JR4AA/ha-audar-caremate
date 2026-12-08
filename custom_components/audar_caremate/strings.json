@@ -1,0 +1,93 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Audar CareMate",
+        "description": "Sign in with the account you use on the CareMate dashboard.",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "base_url": "Dashboard URL"
+        },
+        "data_description": {
+          "base_url": "Only change this if your dashboard is hosted elsewhere."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate CareMate",
+        "description": "The CareMate dashboard rejected the saved credentials for {username}.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the CareMate dashboard.",
+      "invalid_auth": "The CareMate dashboard rejected that username or password.",
+      "unknown": "Unexpected error. Check the Home Assistant log."
+    },
+    "abort": {
+      "already_configured": "That CareMate account is already set up.",
+      "reauth_successful": "Re-authentication was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "CareMate options",
+        "description": "The watch measures at most hourly and uploads over its own mobile connection, so there is little point polling the dashboard frequently.",
+        "data": {
+          "scan_interval_minutes": "Polling interval (minutes)",
+          "wear_timeout_minutes": "Treat as not worn after (minutes)",
+          "failure_threshold": "Consecutive failures before raising a problem"
+        },
+        "data_description": {
+          "wear_timeout_minutes": "Only used when the dashboard does not report wear status directly.",
+          "failure_threshold": "How many polls in a row must fail before the update problem sensor turns on."
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "worn": {
+        "name": "Worn",
+        "state": {
+          "off": "Not worn",
+          "on": "Worn"
+        }
+      },
+      "not_reporting": {
+        "name": "Not reporting"
+      },
+      "update_problem": {
+        "name": "Update problem"
+      }
+    },
+    "button": {
+      "reset_failure_counters": {
+        "name": "Reset failure counters"
+      }
+    },
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      },
+      "last_measurement": {
+        "name": "Last measurement"
+      },
+      "consecutive_failed_updates": {
+        "name": "Consecutive failed updates"
+      },
+      "total_failed_updates": {
+        "name": "Failed updates"
+      },
+      "last_successful_update": {
+        "name": "Last successful update"
+      },
+      "last_error": {
+        "name": "Last error"
+      }
+    }
+  }
+}
