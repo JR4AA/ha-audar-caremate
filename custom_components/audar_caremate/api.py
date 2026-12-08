@@ -1,51 +1,70 @@
 """HTTP client for the Audar CareMate dashboard.
 
 Audar publish no developer API. The E2 watch has no Bluetooth and no local
-interface: it uploads over its embedded SIM straight to the CareMate dashboard
-at https://caremate.audarhealth.com, and the dashboard is the only place the
-data can be read from.
+interface: it uploads over its embedded SIM to Audar's servers, and the
+CareMate dashboard at https://caremate.audarhealth.com is the only way to read
+the data back.
 
-Everything vendor-specific is therefore confined to this module, and within it
-to the ENDPOINTS table and the three ``_parse_*`` helpers below. The rest of
-the integration does not care what shape the dashboard's JSON is.
+The endpoints below were recovered from the dashboard's own JavaScript bundle,
+so this client speaks exactly the protocol the web app does:
 
-    >>> ### ADAPT HERE ###
-    >>> Capture a HAR from a logged-in dashboard session (see README), then fix
-    >>> up ENDPOINTS and, if needed, the key lists at the bottom of this file.
+* Base URL is NOT the dashboard host. The single-page app is served from
+  caremate.audarhealth.com but calls https://www.audartechnology.cn (the AWS
+  region, default for UK accounts) or https://www.audarhealthcare.cn (Aliyun).
+* Every call is a POST with an ``application/x-www-form-urlencoded`` body.
+* Authentication is a bare ``Token`` header -- not ``Authorization: Bearer``.
+* The server answers HTTP 200 for everything, including failures. The real
+  outcome is the ``status`` field of the JSON body: "1" is success, "403" is
+  an expired token, "-1" means no rows.
 
-The parsers deliberately search the response recursively for plausible keys
-rather than assuming a fixed schema, so in many cases correcting the endpoint
-paths alone is enough.
+Endpoints used:
+
+===========================================  ==============================
+``/caremate/login/loginAct``                 token
+``/caremate/user/getUserImeiinfo``           fleet, names, battery
+``/caremate/Healthdata/getWatchBattery``     battery, power state
+``/caremate/Healthdata/getHeartrate``        measurements carrying ``is_wear``
+===========================================  ==============================
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import aiohttp
-from aiohttp import ClientError, ClientResponseError
+from aiohttp import ClientError
 
 _LOGGER = logging.getLogger(__name__)
 
-# --------------------------------------------------------------------------- #
-# ### ADAPT HERE ### Vendor endpoints.
-#
-# Paths are relative to the configured base URL. Each value is (method, path).
-# --------------------------------------------------------------------------- #
-ENDPOINTS: dict[str, tuple[str, str]] = {
-    "login": ("POST", "/api/login"),
-    "devices": ("GET", "/api/device/list"),
-    # ``{device_id}`` is substituted with the device identifier from "devices".
-    "device_detail": ("GET", "/api/device/{device_id}/latest"),
-}
+# The dashboard offers a region picker at login; these are the two API hosts
+# it maps onto. UK and EU accounts use the AWS one.
+BASE_URL_AWS = "https://www.audartechnology.cn"
+BASE_URL_ALIYUN = "https://www.audarhealthcare.cn"
+BASE_URLS = {"aws": BASE_URL_AWS, "aliyun": BASE_URL_ALIYUN}
 
-# Some dashboards return the whole fleet (including battery/wear) from the list
-# call, making the per-device call redundant. Set this False in that case to
-# halve the request count.
-FETCH_DEVICE_DETAIL = True
+ENDPOINT_LOGIN = "/caremate/login/loginAct"
+ENDPOINT_DEVICES = "/caremate/user/getUserImeiinfo"
+ENDPOINT_BATTERY = "/caremate/Healthdata/getWatchBattery"
+ENDPOINT_HEALTH = "/caremate/Healthdata/{metric}"
+
+# Heart rate is the densest measurement the watch uploads, which makes it the
+# most reliable carrier of the per-reading ``is_wear`` flag.
+WEAR_METRIC = "getHeartrate"
+
+# How far back to ask for measurements when working out wear state.
+WEAR_LOOKBACK = timedelta(days=2)
+
+TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+STATUS_OK = "1"
+STATUS_EMPTY = "-1"
+STATUS_TOKEN_EXPIRED = "403"
+
+_EMAIL_RE = re.compile(r"^\w[-\w.+]*@([A-Za-z0-9][-A-Za-z0-9]+\.)+[A-Za-z]{2,14}")
 
 
 class AudarError(Exception):
@@ -60,23 +79,28 @@ class AudarAuthError(AudarError):
 class WatchData:
     """Normalised state of a single watch."""
 
-    device_id: str
+    imei: str
     name: str
     battery_level: int | None = None
     worn: bool | None = None
+    # Naive: the dashboard reports wall-clock time with no offset. The
+    # coordinator attaches Home Assistant's timezone.
     last_measurement: datetime | None = None
+    powered_off: bool | None = None
+    model: str | None = None
+    firmware: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
 
 class AudarCareMateClient:
-    """Minimal async client for the CareMate dashboard."""
+    """Async client speaking the CareMate dashboard's own protocol."""
 
     def __init__(
         self,
         session: aiohttp.ClientSession,
         username: str,
         password: str,
-        base_url: str,
+        base_url: str = BASE_URL_AWS,
         timeout: float = 30.0,
     ) -> None:
         """Initialise the client."""
@@ -86,86 +110,71 @@ class AudarCareMateClient:
         self._base_url = base_url.rstrip("/")
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._token: str | None = None
+        self._user_id: str | None = None
 
     @property
     def base_url(self) -> str:
-        """Return the dashboard base URL."""
+        """Return the API base URL."""
         return self._base_url
 
     # ----------------------------------------------------------------- #
     # Transport
     # ----------------------------------------------------------------- #
 
-    async def _request(
-        self,
-        method: str,
-        path: str,
-        *,
-        json_body: dict[str, Any] | None = None,
-        authenticated: bool = True,
-    ) -> Any:
-        """Perform one request and return the decoded JSON body."""
-        if authenticated and self._token is None:
+    async def _post(
+        self, path: str, data: dict[str, Any], *, retry_on_expiry: bool = True
+    ) -> dict[str, Any]:
+        """POST a form-encoded body and return the decoded JSON body.
+
+        Raises AudarAuthError if the session has expired and cannot be renewed.
+        """
+        if self._token is None:
             await self.async_login()
 
-        headers: dict[str, str] = {"Accept": "application/json"}
-        if authenticated and self._token:
-            # ### ADAPT HERE ### Some dashboards use a bare token or a cookie
-            # rather than a Bearer header.
-            headers["Authorization"] = f"Bearer {self._token}"
+        body = await self._raw_post(path, data, token=self._token)
+        status = _status_of(body)
 
-        url = f"{self._base_url}{path}"
-        try:
-            async with self._session.request(
-                method,
-                url,
-                json=json_body,
-                headers=headers,
-                timeout=self._timeout,
-            ) as response:
-                if response.status in (401, 403) and authenticated:
-                    # Session expired: log in once more and retry exactly once.
-                    _LOGGER.debug(
-                        "Session rejected (%s); re-authenticating", response.status
-                    )
-                    self._token = None
-                    await self.async_login()
-                    return await self._retry(method, path, json_body)
+        if status == STATUS_TOKEN_EXPIRED and retry_on_expiry:
+            _LOGGER.debug("CareMate token expired; logging in again")
+            self._token = None
+            await self.async_login()
+            return await self._post(path, data, retry_on_expiry=False)
 
-                response.raise_for_status()
-                return await response.json(content_type=None)
-        except ClientResponseError as err:
-            if err.status in (401, 403):
-                raise AudarAuthError(f"Rejected by dashboard: {err.status}") from err
-            raise AudarError(f"HTTP {err.status} from {path}") from err
-        except (ClientError, TimeoutError) as err:
-            raise AudarError(f"Cannot reach CareMate dashboard: {err}") from err
-        except ValueError as err:
-            raise AudarError(f"Dashboard returned a non-JSON body for {path}") from err
+        if status == STATUS_TOKEN_EXPIRED:
+            raise AudarAuthError("CareMate session expired and could not be renewed")
 
-    async def _retry(
-        self, method: str, path: str, json_body: dict[str, Any] | None
-    ) -> Any:
-        """Replay a request after a token refresh, without further retries."""
+        return body
+
+    async def _raw_post(
+        self, path: str, data: dict[str, Any], *, token: str | None
+    ) -> dict[str, Any]:
+        """Perform one request with no session handling."""
         headers = {"Accept": "application/json"}
-        if self._token:
-            headers["Authorization"] = f"Bearer {self._token}"
+        if token:
+            headers["Token"] = token
+
+        # aiohttp form-encodes a plain dict, which is what the API expects.
+        # None values would be rejected, so drop them.
+        payload = {k: v for k, v in data.items() if v is not None}
+
         try:
-            async with self._session.request(
-                method,
+            async with self._session.post(
                 f"{self._base_url}{path}",
-                json=json_body,
+                data=payload,
                 headers=headers,
                 timeout=self._timeout,
             ) as response:
-                if response.status in (401, 403):
-                    raise AudarAuthError("Credentials rejected after re-login")
-                response.raise_for_status()
-                return await response.json(content_type=None)
-        except ClientResponseError as err:
-            raise AudarError(f"HTTP {err.status} from {path}") from err
+                if response.status >= 500:
+                    raise AudarError(f"CareMate server error {response.status}")
+                body = await response.json(content_type=None)
         except (ClientError, TimeoutError) as err:
-            raise AudarError(f"Cannot reach CareMate dashboard: {err}") from err
+            raise AudarError(f"Cannot reach the CareMate API: {err}") from err
+        except ValueError as err:
+            raise AudarError(f"CareMate returned a non-JSON body for {path}") from err
+
+        if not isinstance(body, dict):
+            raise AudarError(f"Unexpected response shape from {path}")
+        return body
 
     # ----------------------------------------------------------------- #
     # Public API
@@ -173,205 +182,165 @@ class AudarCareMateClient:
 
     async def async_login(self) -> None:
         """Authenticate and cache a session token."""
-        method, path = ENDPOINTS["login"]
-        # ### ADAPT HERE ### Field names for the login payload.
-        payload = {"username": self._username, "password": self._password}
-        try:
-            async with self._session.request(
-                method,
-                f"{self._base_url}{path}",
-                json=payload,
-                headers={"Accept": "application/json"},
-                timeout=self._timeout,
-            ) as response:
-                if response.status in (400, 401, 403):
-                    raise AudarAuthError("CareMate rejected the username or password")
-                response.raise_for_status()
-                body = await response.json(content_type=None)
-        except ClientResponseError as err:
-            raise AudarError(f"Login failed: HTTP {err.status}") from err
-        except (ClientError, TimeoutError) as err:
-            raise AudarError(f"Cannot reach CareMate dashboard: {err}") from err
-        except ValueError as err:
-            raise AudarError("Login returned a non-JSON body") from err
+        account = self._username.strip()
+        is_email = bool(_EMAIL_RE.match(account))
+        payload = {
+            "phone": "" if is_email else account,
+            "email": account if is_email else "",
+            "password": self._password,
+            "type": "2",
+        }
 
-        token = _find_first(body, _TOKEN_KEYS)
-        if token is None:
-            # A cookie-based dashboard sets the session on the ClientSession
-            # jar, so an absent token in the body is not necessarily fatal.
-            if not self._session.cookie_jar:
-                raise AudarAuthError("No session token in the login response")
-            _LOGGER.debug("No bearer token in login body; relying on session cookies")
-            self._token = None
-        else:
-            self._token = str(token)
+        body = await self._raw_post(ENDPOINT_LOGIN, payload, token=None)
+        status = _status_of(body)
+        if status != STATUS_OK:
+            message = str(body.get("msg") or f"login status {status}")
+            raise AudarAuthError(f"CareMate rejected the sign-in: {message}")
+
+        token = body.get("token")
+        if not token:
+            raise AudarAuthError("CareMate login succeeded but returned no token")
+        self._token = str(token)
+        self._user_id = str(body.get("id")) if body.get("id") is not None else None
 
     async def async_get_watches(self) -> dict[str, WatchData]:
         """Return the current state of every watch on the account."""
-        method, path = ENDPOINTS["devices"]
-        body = await self._request(method, path)
+        body = await self._post(ENDPOINT_DEVICES, {})
+        status = _status_of(body)
+        if status == STATUS_EMPTY:
+            raise AudarError("No watches are bound to this CareMate account")
+        if status != STATUS_OK:
+            raise AudarError(
+                f"Could not list watches: {body.get('msg') or f'status {status}'}"
+            )
 
-        entries = _extract_device_entries(body)
-        if not entries:
-            raise AudarError("No watches found on the CareMate account")
+        entries = body.get("user_info") or []
+        if not isinstance(entries, list):
+            raise AudarError("Unexpected shape for the CareMate device list")
 
         watches: dict[str, WatchData] = {}
         for entry in entries:
-            device_id = _parse_device_id(entry)
-            if device_id is None:
-                _LOGGER.debug("Skipping device entry with no identifier: %s", entry)
+            if not isinstance(entry, dict):
+                continue
+            imei = str(entry.get("imei") or "").strip()
+            if not imei:
                 continue
 
-            merged: dict[str, Any] = dict(entry)
-            if FETCH_DEVICE_DETAIL and "device_detail" in ENDPOINTS:
-                d_method, d_path = ENDPOINTS["device_detail"]
-                try:
-                    detail = await self._request(
-                        d_method, d_path.format(device_id=device_id)
-                    )
-                except AudarAuthError:
-                    raise
-                except AudarError as err:
-                    # One watch failing to report should not blank the others.
-                    _LOGGER.debug("Detail fetch failed for %s: %s", device_id, err)
-                else:
-                    if isinstance(detail, dict):
-                        merged.update(detail)
+            profile = entry.get("profile") or {}
+            devices = entry.get("devices") or {}
+            if not isinstance(profile, dict):
+                profile = {}
+            if not isinstance(devices, dict):
+                devices = {}
 
-            watches[device_id] = WatchData(
-                device_id=device_id,
-                name=_parse_name(merged) or f"CareMate {device_id[-6:]}",
-                battery_level=_parse_battery(merged),
-                worn=_parse_worn(merged),
-                last_measurement=_parse_timestamp(merged),
-                raw=merged,
+            watch = WatchData(
+                imei=imei,
+                name=_pick_name(profile, imei),
+                battery_level=_parse_battery(profile.get("battery_number")),
+                model=entry.get("mac_type") or None,
+                firmware=devices.get("version") or None,
+                raw={"profile": profile, "devices": devices},
             )
 
+            # Per-watch extras. A failure on one watch must not blank the rest,
+            # so these are best-effort -- except for auth errors, which mean
+            # the whole poll is doomed and should surface as such.
+            await self._augment_battery(watch)
+            await self._augment_wear(watch)
+
+            watches[imei] = watch
+
         if not watches:
-            raise AudarError("Could not identify any watch in the dashboard response")
+            raise AudarError("CareMate returned a device list with no usable watches")
         return watches
 
+    async def _augment_battery(self, watch: WatchData) -> None:
+        """Add power state, and a fresher battery reading, for one watch."""
+        try:
+            body = await self._post(ENDPOINT_BATTERY, {"imei": watch.imei})
+        except AudarAuthError:
+            raise
+        except AudarError as err:
+            _LOGGER.debug("Battery lookup failed for %s: %s", watch.imei, err)
+            return
+
+        if _status_of(body) != STATUS_OK:
+            return
+        info = body.get("info")
+        if not isinstance(info, dict):
+            return
+
+        level = _parse_battery(info.get("battery_number"))
+        if level is not None:
+            watch.battery_level = level
+        # "0" means the watch is powered on; anything else means shut down.
+        shutdown = info.get("shutdown_status")
+        if shutdown not in (None, ""):
+            watch.powered_off = str(shutdown) != "0"
+        watch.raw["battery"] = info
+
+    async def _augment_wear(self, watch: WatchData) -> None:
+        """Add wear state and last upload time from recent measurements."""
+        now = datetime.now()
+        payload = {
+            "imei": watch.imei,
+            "start_time": (now - WEAR_LOOKBACK).strftime(TIME_FORMAT),
+            # A day ahead, so a watch clock running fast is still included.
+            "end_time": (now + timedelta(days=1)).strftime(TIME_FORMAT),
+        }
+        try:
+            body = await self._post(ENDPOINT_HEALTH.format(metric=WEAR_METRIC), payload)
+        except AudarAuthError:
+            raise
+        except AudarError as err:
+            _LOGGER.debug("Wear lookup failed for %s: %s", watch.imei, err)
+            return
+
+        if _status_of(body) != STATUS_OK:
+            return
+        info = body.get("info")
+        if not isinstance(info, list) or not info:
+            return
+
+        latest = _latest_record(info)
+        if latest is None:
+            return
+
+        watch.last_measurement = _parse_time(latest.get("time"))
+        # The dashboard plots readings with is_wear == "0" as a separate
+        # "not worn" series, so anything else means the watch was on a wrist.
+        is_wear = latest.get("is_wear")
+        if is_wear not in (None, ""):
+            watch.worn = str(is_wear) != "0"
+        watch.raw["last_reading"] = latest
+
 
 # --------------------------------------------------------------------------- #
-# ### ADAPT HERE ### Response parsing.
-#
-# Key names are guesses, ordered most to least likely. Add the real ones from
-# your HAR capture to the front of each tuple; leaving the rest in place costs
-# nothing.
+# Parsing helpers
 # --------------------------------------------------------------------------- #
 
-_TOKEN_KEYS = (
-    "token",
-    "access_token",
-    "accessToken",
-    "jwt",
-    "sessionToken",
-    "id_token",
-)
-_ID_KEYS = ("imei", "deviceId", "device_id", "deviceImei", "sn", "serialNumber", "id")
-_NAME_KEYS = ("nickname", "deviceName", "device_name", "userName", "name", "alias")
-_BATTERY_KEYS = (
-    "battery",
-    "batteryLevel",
-    "battery_level",
-    "batteryPercent",
-    "batteryCapacity",
-    "power",
-    "electricity",
-    "elec",
-)
-_WORN_KEYS = (
-    "worn",
-    "isWorn",
-    "wearStatus",
-    "wear_status",
-    "wearing",
-    "isWearing",
-    "onWrist",
-    "wristStatus",
-    "wearState",
-)
-_TIME_KEYS = (
-    "lastMeasureTime",
-    "lastMeasurement",
-    "measureTime",
-    "lastUploadTime",
-    "lastUpload",
-    "uploadTime",
-    "lastSeen",
-    "updateTime",
-    "createTime",
-    "timestamp",
-    "time",
-)
 
+def _status_of(body: dict[str, Any]) -> str:
+    """Return the body's status field as a string.
 
-def _walk(data: Any):
-    """Yield every (key, value) pair in a nested JSON structure."""
-    if isinstance(data, dict):
-        for key, value in data.items():
-            yield key, value
-            yield from _walk(value)
-    elif isinstance(data, list):
-        for item in data:
-            yield from _walk(item)
-
-
-def _find_first(data: Any, keys: tuple[str, ...]) -> Any:
-    """Return the value of the first matching key, searched case-insensitively.
-
-    Keys are tried in the order given, so an exact vendor key listed first wins
-    over a generic fallback found earlier in the document.
+    The API is inconsistent about whether this is a string or a number, and
+    every call returns HTTP 200 regardless, so this is the only outcome signal.
     """
-    pairs = list(_walk(data))
-    for wanted in keys:
-        wanted_lower = wanted.lower()
-        for key, value in pairs:
-            if key.lower() == wanted_lower and value not in (None, "", []):
-                return value
-    return None
+    return str(body.get("status"))
 
 
-def _extract_device_entries(body: Any) -> list[dict[str, Any]]:
-    """Pull the list of device objects out of a device-list response."""
-    if isinstance(body, list):
-        return [item for item in body if isinstance(item, dict)]
-    if isinstance(body, dict):
-        # Typical wrappers: {"data": [...]}, {"result": {"list": [...]}}, ...
-        for _, value in _walk(body):
-            if (
-                isinstance(value, list)
-                and value
-                and all(isinstance(item, dict) for item in value)
-                and any(_parse_device_id(item) for item in value)
-            ):
-                return value
-        if _parse_device_id(body):
-            return [body]
-    return []
+def _pick_name(profile: dict[str, Any], imei: str) -> str:
+    """Return the best display name for a watch."""
+    for key in ("wearname", "devicename"):
+        value = profile.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return f"CareMate {imei[-6:]}"
 
 
-def _parse_device_id(entry: dict[str, Any]) -> str | None:
-    """Return a stable unique identifier for a watch."""
-    for key in _ID_KEYS:
-        for candidate, value in entry.items():
-            if candidate.lower() == key.lower() and value not in (None, ""):
-                return str(value)
-    return None
-
-
-def _parse_name(entry: dict[str, Any]) -> str | None:
-    """Return the display name the dashboard uses for this watch."""
-    value = _find_first(entry, _NAME_KEYS)
-    return str(value) if value is not None else None
-
-
-def _parse_battery(entry: dict[str, Any]) -> int | None:
-    """Return the battery level as a percentage, or None if unreported."""
-    value = _find_first(entry, _BATTERY_KEYS)
-    if value is None:
-        return None
-    if isinstance(value, bool):
+def _parse_battery(value: Any) -> int | None:
+    """Return a battery percentage, or None if unreported."""
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, str):
         value = value.strip().rstrip("%").strip()
@@ -382,65 +351,55 @@ def _parse_battery(entry: dict[str, Any]) -> int | None:
     except (TypeError, ValueError):
         _LOGGER.debug("Unparseable battery value: %r", value)
         return None
-    # Some firmware reports 0-4 bars rather than a percentage.
-    if 0 < level <= 5 and float(level).is_integer():
-        level = level * 20.0
     return int(max(0.0, min(100.0, level)))
 
 
-def _parse_worn(entry: dict[str, Any]) -> bool | None:
-    """Return the explicit wear flag, or None if the dashboard omits one."""
-    value = _find_first(entry, _WORN_KEYS)
+def _parse_time(value: Any) -> datetime | None:
+    """Parse a dashboard timestamp.
+
+    Returns a naive datetime for the usual "YYYY-MM-DD HH:MM:SS" form, since
+    the API states no offset; the caller decides which timezone that means.
+    """
     if value is None:
         return None
-    if isinstance(value, bool):
-        return value
     if isinstance(value, (int, float)):
-        return bool(value)
-    text = str(value).strip().lower()
-    if text in ("1", "true", "yes", "y", "on", "worn", "wearing", "wear", "normal"):
-        return True
-    if text in (
-        "0",
-        "false",
-        "no",
-        "n",
-        "off",
-        "unworn",
-        "not worn",
-        "removed",
-        "idle",
-    ):
-        return False
-    _LOGGER.debug("Unparseable wear value: %r", value)
-    return None
-
-
-def _parse_timestamp(entry: dict[str, Any]) -> datetime | None:
-    """Return the time of the most recent upload, in UTC."""
-    value = _find_first(entry, _TIME_KEYS)
-    if value is None:
-        return None
-    if isinstance(value, (int, float)) or (isinstance(value, str) and value.isdigit()):
         number = float(value)
-        # Epoch seconds vs milliseconds.
         if number > 1e11:
             number /= 1000.0
         try:
             return datetime.fromtimestamp(number, tz=UTC)
         except (OverflowError, OSError, ValueError):
             return None
-    if isinstance(value, str):
-        text = value.strip().replace("Z", "+00:00")
-        for candidate in (text, text.replace(" ", "T")):
-            try:
-                parsed = datetime.fromisoformat(candidate)
-            except ValueError:
-                continue
-            # The dashboard renders naive local timestamps; assume UTC rather
-            # than silently shifting them.
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=UTC)
-            return parsed
-    _LOGGER.debug("Unparseable timestamp value: %r", value)
-    return None
+    if not isinstance(value, str):
+        return None
+
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text, TIME_FORMAT)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        _LOGGER.debug("Unparseable timestamp: %r", value)
+        return None
+
+
+def _latest_record(records: list[Any]) -> dict[str, Any] | None:
+    """Return the most recent measurement.
+
+    The API's ordering is not documented, so sort rather than trusting it.
+    """
+    best: dict[str, Any] | None = None
+    best_time: datetime | None = None
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        stamp = _parse_time(record.get("time"))
+        if stamp is None:
+            continue
+        if best_time is None or stamp > best_time:
+            best, best_time = record, stamp
+    return best

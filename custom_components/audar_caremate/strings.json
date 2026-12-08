@@ -3,14 +3,14 @@
     "step": {
       "user": {
         "title": "Audar CareMate",
-        "description": "Sign in with the account you use on the CareMate dashboard.",
+        "description": "Sign in with the account you use on the CareMate dashboard at caremate.audarhealth.com.",
         "data": {
           "username": "Username",
           "password": "Password",
-          "base_url": "Dashboard URL"
+          "region": "Region"
         },
         "data_description": {
-          "base_url": "Only change this if your dashboard is hosted elsewhere."
+          "region": "Which Audar server your account lives on. UK and EU accounts use Global."
         }
       },
       "reauth_confirm": {
@@ -87,6 +87,14 @@
       },
       "last_error": {
         "name": "Last error"
+      }
+    }
+  },
+  "selector": {
+    "region": {
+      "options": {
+        "aws": "Global (UK, EU, US)",
+        "aliyun": "China"
       }
     }
   }

@@ -52,10 +52,12 @@ class AudarWatchEntity(CoordinatorEntity[AudarCareMateCoordinator]):
         self._attr_unique_id = f"{device_id}_{key}"
 
         name = coordinator.known_devices.get(device_id) or f"CareMate {device_id[-6:]}"
+        watch = (coordinator.data or {}).get(device_id)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device_id)},
             manufacturer=MANUFACTURER,
-            model=DEFAULT_MODEL,
+            model=(watch.model if watch and watch.model else None) or DEFAULT_MODEL,
+            sw_version=watch.firmware if watch else None,
             name=name,
             serial_number=device_id,
             via_device=(DOMAIN, coordinator.config_entry.entry_id),

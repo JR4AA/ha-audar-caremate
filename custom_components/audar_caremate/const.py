@@ -23,9 +23,14 @@ CONF_KNOWN_DEVICES: Final = "known_devices"
 # Defaults.
 #
 # The watch measures hourly at most and uploads over NB-IoT/LTE-M, so there is
-# nothing to gain from polling the dashboard aggressively -- and plenty to lose
-# if the vendor rate-limits us.
-DEFAULT_BASE_URL: Final = "https://caremate.audarhealth.com"
+# nothing to gain from polling the API aggressively -- and plenty to lose if
+# the vendor rate-limits us.
+#
+# Note the API host is not the dashboard host: the web app is served from
+# caremate.audarhealth.com but talks to www.audartechnology.cn.
+CONF_REGION: Final = "region"
+DEFAULT_REGION: Final = "aws"
+DEFAULT_BASE_URL: Final = "https://www.audartechnology.cn"
 DEFAULT_SCAN_INTERVAL_MINUTES: Final = 30
 MIN_SCAN_INTERVAL_MINUTES: Final = 5
 

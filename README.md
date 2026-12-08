@@ -7,57 +7,38 @@ health watch**, reporting:
 - **Whether the watch is being worn**
 - **A failed-update counter** you can hang a notification automation off
 
-## Before you start: this needs one piece of information from you
+## How it works
 
 Audar publish no developer API. The E2 has no Bluetooth and no local
-interface — it uploads over its own embedded SIM straight to the CareMate
-dashboard at `caremate.audarhealth.com`, and that dashboard is the only place
-the data can be read from.
+interface — it uploads over its own embedded SIM to Audar's servers, and the
+CareMate dashboard is the only way to read the data back.
 
-So the integration talks to the dashboard's own backend, and the exact request
-paths have to be captured from a logged-in session. Everything vendor-specific
-lives in **one file**, `custom_components/audar_caremate/api.py`, marked with
-`### ADAPT HERE ###`. The rest of the integration does not care what shape the
-JSON is.
+So this integration speaks the same protocol the dashboard's own web app does.
+The endpoints were recovered from the dashboard's JavaScript bundle, and there
+is nothing left for you to fill in.
 
-### Capturing the endpoints
+A few things worth knowing, because they are unusual:
 
-1. Open Chrome, press <kbd>F12</kbd>, and go to the **Network** tab.
-2. Tick **Preserve log**, and set the filter to **Fetch/XHR**.
-3. Log in at <https://caremate.audarhealth.com/login> and open the page that
-   shows your watch's battery and latest readings.
-4. Right-click in the request list → **Save all as HAR with content**.
+- **The API host is not the dashboard host.** The web app is served from
+  `caremate.audarhealth.com` but calls `https://www.audartechnology.cn`
+  (the Global/AWS region, which UK and EU accounts use) or
+  `https://www.audarhealthcare.cn` (China). You pick the region at setup.
+- **Every call is a form-encoded POST**, authenticated with a bare `Token`
+  header — not `Authorization: Bearer`.
+- **The server answers HTTP 200 for everything, including failures.** The real
+  outcome is the `status` field of the JSON body: `"1"` success, `"403"`
+  expired token, `"-1"` no rows. The client checks the body, not the status
+  code, and re-authenticates by itself on a `403`.
 
-Then look through the captured requests for:
-
-| What you need | Look for |
+| Endpoint | Used for |
 |---|---|
-| The login call | A `POST` made when you submit the login form. Note its path, its JSON field names, and where the token comes back. |
-| The device list | A call made as the dashboard loads, returning your watch(es) and their IMEIs. |
-| The latest readings | A call returning battery and measurement data, possibly the same one. |
+| `/caremate/login/loginAct` | Token |
+| `/caremate/user/getUserImeiinfo` | Watch list, wearer names, battery |
+| `/caremate/Healthdata/getWatchBattery` | Battery and power state |
+| `/caremate/Healthdata/getHeartrate` | Measurements carrying `is_wear` |
 
-Put the paths into `ENDPOINTS` at the top of `api.py`:
-
-```python
-ENDPOINTS: dict[str, tuple[str, str]] = {
-    "login": ("POST", "/api/login"),
-    "devices": ("GET", "/api/device/list"),
-    "device_detail": ("GET", "/api/device/{device_id}/latest"),
-}
-```
-
-If the device list already contains battery and wear data, set
-`FETCH_DEVICE_DETAIL = False` to halve the request count.
-
-You usually do **not** need to touch the parsing. The parsers search the
-response recursively for plausible key names (`battery`, `batteryLevel`,
-`power`, `electricity`, …), so correcting the paths is often enough. If your
-dashboard uses a key that is not in the lists at the bottom of `api.py`, add
-it to the front of the relevant tuple.
-
-If the dashboard authenticates by **cookie** rather than a bearer token, it
-will work unchanged: the client keeps its own cookie jar and tolerates a login
-response with no token in the body.
+Since this is an undocumented private API, Audar could change it without
+notice. That is exactly what the failure counter below is for.
 
 ## Installation
 
@@ -101,14 +82,17 @@ successful poll, so the alert can still fire.
 
 ### How "worn" is decided
 
-If the dashboard reports a wear flag, that is used directly, and the entity's
-`source` attribute reads `reported_by_dashboard`.
+Every measurement the watch uploads carries an `is_wear` flag, and the
+integration reads it from the most recent reading. The dashboard itself plots
+readings with `is_wear == "0"` on a separate "not worn" series, so that value —
+and only that value — means the watch was off the wrist. The entity's `source`
+attribute reads `reported_by_dashboard` in this case.
 
-If it does not, wear is **inferred from upload recency**: the watch only takes
-measurements while it is on a wrist, so a watch that has uploaded within the
-wear timeout (default 150 minutes) is treated as worn. The `source` attribute
-then reads `inferred_from_last_upload`. Tune the timeout in the integration's
-options if your measurement schedule is not hourly.
+If a watch has uploaded nothing carrying the flag, wear falls back to **upload
+recency**: the watch only measures while it is on a wrist, so a watch that has
+uploaded within the wear timeout (default 150 minutes) is treated as worn. The
+`source` attribute then reads `inferred_from_last_upload`. Tune the timeout in
+the integration's options if the watch's measurement interval is not hourly.
 
 ## Polling
 
@@ -180,6 +164,6 @@ for your dashboard — and run without Home Assistant installed.
 
 ## Status
 
-The integration structure, entity model, failure counting and parsing are
-complete and tested. The `ENDPOINTS` paths are placeholders pending a HAR
-capture from a real CareMate session.
+Complete and ready to install. The endpoints are the dashboard's real ones,
+and the response parsing is covered by tests. Not yet verified against a live
+account — the first setup will confirm the login payload and response shapes.

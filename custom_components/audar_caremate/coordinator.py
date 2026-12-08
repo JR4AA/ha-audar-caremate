@@ -112,8 +112,22 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
         self.consecutive_failures = 0
         self.last_success = dt_util.utcnow()
         self.last_error = None
+        self._localise_timestamps(watches)
         self._persist_known_devices(watches)
         return watches
+
+    @staticmethod
+    def _localise_timestamps(watches: dict[str, WatchData]) -> None:
+        """Attach a timezone to the API's naive timestamps.
+
+        CareMate reports wall-clock time with no offset. Home Assistant's own
+        timezone is the best available reading of what that wall clock means,
+        and it is what the user sees elsewhere in the UI.
+        """
+        for watch in watches.values():
+            stamp = watch.last_measurement
+            if stamp is not None and stamp.tzinfo is None:
+                watch.last_measurement = dt_util.as_utc(stamp)
 
     def _persist_known_devices(self, watches: dict[str, WatchData]) -> None:
         """Cache the fleet in the config entry.

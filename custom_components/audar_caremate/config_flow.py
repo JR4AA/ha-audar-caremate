@@ -19,16 +19,21 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
 )
 
-from .api import AudarAuthError, AudarCareMateClient, AudarError
+from .api import BASE_URLS, AudarAuthError, AudarCareMateClient, AudarError
 from .const import (
     CONF_BASE_URL,
     CONF_FAILURE_THRESHOLD,
+    CONF_REGION,
     CONF_SCAN_INTERVAL_MINUTES,
     CONF_WEAR_TIMEOUT_MINUTES,
     DEFAULT_BASE_URL,
     DEFAULT_FAILURE_THRESHOLD,
+    DEFAULT_REGION,
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DEFAULT_WEAR_TIMEOUT_MINUTES,
     DOMAIN,
@@ -42,9 +47,22 @@ STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_USERNAME): str,
         vol.Required(CONF_PASSWORD): str,
-        vol.Optional(CONF_BASE_URL, default=DEFAULT_BASE_URL): str,
+        vol.Required(CONF_REGION, default=DEFAULT_REGION): SelectSelector(
+            SelectSelectorConfig(
+                options=list(BASE_URLS),
+                translation_key="region",
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        ),
     }
 )
+
+
+def _base_url_for(data: Mapping[str, Any]) -> str:
+    """Resolve the configured region to an API base URL."""
+    if explicit := data.get(CONF_BASE_URL):
+        return str(explicit)
+    return BASE_URLS.get(data.get(CONF_REGION, DEFAULT_REGION), DEFAULT_BASE_URL)
 
 
 def _number(minimum: int, maximum: int) -> NumberSelector:
@@ -67,7 +85,7 @@ class AudarCareMateConfigFlow(ConfigFlow, domain=DOMAIN):
             session=async_create_clientsession(self.hass),
             username=data[CONF_USERNAME],
             password=data[CONF_PASSWORD],
-            base_url=data.get(CONF_BASE_URL, DEFAULT_BASE_URL),
+            base_url=_base_url_for(data),
         )
         try:
             await client.async_login()
@@ -94,7 +112,7 @@ class AudarCareMateConfigFlow(ConfigFlow, domain=DOMAIN):
             if error is None:
                 return self.async_create_entry(
                     title=f"CareMate ({user_input[CONF_USERNAME]})",
-                    data=user_input,
+                    data={**user_input, CONF_BASE_URL: _base_url_for(user_input)},
                 )
             errors["base"] = error
 
