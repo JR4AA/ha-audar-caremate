@@ -52,9 +52,18 @@ class WatchWornBinarySensor(AudarWatchEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Say whether this is a reported fact or an inference."""
+        """Say whether this is a reported fact or an inference.
+
+        The raw API values are exposed too. The API states no timezone, so
+        comparing api_time_raw against what the CareMate dashboard shows is
+        the only way to tell whether our localisation of it is right.
+        """
         watch = self.watch
+        reading = (watch.raw.get("last_reading") or {}) if watch else {}
         return {
+            "api_time_raw": reading.get("time"),
+            "api_is_wear": reading.get("is_wear"),
+            "api_heartrate": reading.get("heartrate"),
             "source": (
                 "inferred_from_last_upload"
                 if self.coordinator.wear_is_inferred(self._device_id)
