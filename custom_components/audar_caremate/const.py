@@ -32,7 +32,11 @@ CONF_REGION: Final = "region"
 DEFAULT_REGION: Final = "aws"
 DEFAULT_BASE_URL: Final = "https://www.audartechnology.cn"
 DEFAULT_SCAN_INTERVAL_MINUTES: Final = 30
-MIN_SCAN_INTERVAL_MINUTES: Final = 5
+# Half an hour matches the watch's fastest measurement interval, so polling
+# faster can only re-read the same reading. Six hours is as slow as is useful
+# before a flat battery could go unnoticed for most of a day.
+MIN_SCAN_INTERVAL_MINUTES: Final = 30
+MAX_SCAN_INTERVAL_MINUTES: Final = 360
 
 # How long after the last upload we stop claiming the watch is worn, when no
 # measurement carried an explicit wear flag. The watch only measures on a

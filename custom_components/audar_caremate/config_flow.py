@@ -37,6 +37,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DEFAULT_WEAR_TIMEOUT_MINUTES,
     DOMAIN,
+    MAX_SCAN_INTERVAL_MINUTES,
     MIN_SCAN_INTERVAL_MINUTES,
 )
 from .coordinator import AudarConfigEntry
@@ -174,7 +175,7 @@ class AudarOptionsFlow(OptionsFlow):
                     default=options.get(
                         CONF_SCAN_INTERVAL_MINUTES, DEFAULT_SCAN_INTERVAL_MINUTES
                     ),
-                ): _number(MIN_SCAN_INTERVAL_MINUTES, 720),
+                ): _number(MIN_SCAN_INTERVAL_MINUTES, MAX_SCAN_INTERVAL_MINUTES),
                 vol.Required(
                     CONF_WEAR_TIMEOUT_MINUTES,
                     default=options.get(

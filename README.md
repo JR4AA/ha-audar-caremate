@@ -68,6 +68,7 @@ A second device, **CareMate account**, carries the update health:
 | `sensor.caremate_account_failed_updates` | Count | Running total since Home Assistant started |
 | `sensor.caremate_account_last_successful_update` | Timestamp | |
 | `sensor.caremate_account_last_error` | Text | The reason, for quoting in a message |
+| `button.caremate_account_update_now` | Button | **Poll immediately** — for testing, or an on-demand check |
 | `button.caremate_account_reset_failure_counters` | Button | Acknowledge and re-poll |
 
 ### These stay available when things break
@@ -97,10 +98,18 @@ the watch's measurement interval is set differently.
 
 ## Polling
 
-Default every **30 minutes**, configurable from 5 minutes upward. There is
-little point going faster: the watch measures at most every half hour and
-batches its uploads over NB-IoT/LTE-M, so more frequent polling only risks the vendor
-rate-limiting you.
+Default every **30 minutes**, adjustable from **30 minutes to 6 hours** in the
+integration's options (**Settings → Devices & services → Audar CareMate →
+Configure**). Changes take effect immediately — the entry is not reloaded, so
+the failure counters survive a change of interval.
+
+Thirty minutes is the floor because that matches the watch's fastest
+measurement interval: polling faster can only re-read a reading you already
+have, while risking the vendor rate-limiting you. Six hours is the ceiling
+because beyond that a flat battery could go unnoticed for most of a day.
+
+Press **Update now** on the CareMate account device to poll immediately
+without changing the interval.
 
 ## Example: notify when updates fail
 
