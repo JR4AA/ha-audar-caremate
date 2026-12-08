@@ -167,6 +167,20 @@ class LastSuccessfulUpdateSensor(AudarAccountEntity, SensorEntity):
         """Return the last success timestamp."""
         return self.coordinator.last_success
 
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Expose when the next poll is due, and whether it is phase-aligned."""
+        coordinator = self.coordinator
+        return {
+            "next_poll_at": (
+                coordinator.next_poll_at.isoformat()
+                if coordinator.next_poll_at
+                else None
+            ),
+            "poll_aligned_to_readings": coordinator.poll_is_aligned,
+            "interval_minutes": coordinator.scan_interval_minutes,
+        }
+
 
 class LastErrorSensor(AudarAccountEntity, SensorEntity):
     """The most recent polling error, for putting in a notification."""

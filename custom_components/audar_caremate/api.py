@@ -85,7 +85,13 @@ class WatchData:
     worn: bool | None = None
     # Naive: the dashboard reports wall-clock time with no offset. The
     # coordinator attaches Home Assistant's timezone.
+    #
+    # last_measurement is the newest *captured* reading. last_contact is the
+    # newest row of any kind -- the watch keeps uploading rows marked
+    # is_wear "0" while it sits on charge, which proves it is still
+    # communicating but is not a measurement of anything.
     last_measurement: datetime | None = None
+    last_contact: datetime | None = None
     powered_off: bool | None = None
     model: str | None = None
     firmware: str | None = None
@@ -306,13 +312,16 @@ class AudarCareMateClient:
         if latest is None:
             return
 
-        watch.last_measurement = _parse_time(latest.get("time"))
+        watch.last_contact = _parse_time(latest.get("time"))
         # The dashboard plots readings with is_wear == "0" as a separate
         # "not worn" series, so anything else means the watch was on a wrist.
         is_wear = latest.get("is_wear")
         if is_wear not in (None, ""):
             watch.worn = str(is_wear) != "0"
         watch.raw["last_reading"] = latest
+
+        captured = _latest_record(info, captured_only=True)
+        watch.last_measurement = _parse_time(captured.get("time")) if captured else None
 
 
 # --------------------------------------------------------------------------- #
@@ -387,15 +396,21 @@ def _parse_time(value: Any) -> datetime | None:
         return None
 
 
-def _latest_record(records: list[Any]) -> dict[str, Any] | None:
+def _latest_record(
+    records: list[Any], *, captured_only: bool = False
+) -> dict[str, Any] | None:
     """Return the most recent measurement.
 
     The API's ordering is not documented, so sort rather than trusting it.
+    With captured_only, rows marked is_wear "0" are skipped: the watch emits
+    those while it is off the wrist, and they carry no real reading.
     """
     best: dict[str, Any] | None = None
     best_time: datetime | None = None
     for record in records:
         if not isinstance(record, dict):
+            continue
+        if captured_only and str(record.get("is_wear")) == "0":
             continue
         stamp = _parse_time(record.get("time"))
         if stamp is None:

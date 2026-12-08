@@ -56,8 +56,8 @@ Each watch gets its own device:
 |---|---|---|
 | `sensor.<watch>_battery` | Battery % | As of the watch's last upload, not live |
 | `binary_sensor.<watch>_worn` | Worn / Not worn | See below |
-| `sensor.<watch>_last_measurement` | Timestamp | When the watch last uploaded |
-| `binary_sensor.<watch>_not_reporting` | Problem | Watch has gone quiet entirely |
+| `sensor.<watch>_last_measurement` | Timestamp | Newest **captured** reading — ignores rows the watch sends while on charge |
+| `binary_sensor.<watch>_not_reporting` | Problem | Watch has stopped contacting Audar at all |
 
 A second device, **CareMate account**, carries the update health:
 
@@ -108,8 +108,35 @@ measurement interval: polling faster can only re-read a reading you already
 have, while risking the vendor rate-limiting you. Six hours is the ceiling
 because beyond that a flat battery could go unnoticed for most of a day.
 
+### Polls are phase-aligned to the readings
+
+The interval sets the *cadence*; the integration chooses the *phase*. After
+each poll it works out when the next reading is due — last contact plus one
+cadence plus a short upload lag — and schedules itself to land just after it.
+
+A free-running timer drifts anywhere within the measurement cycle, so a
+reading can sit unseen for nearly a whole interval. Aligning costs exactly the
+same number of requests and cuts that latency to the upload lag. If the watch
+goes quiet the schedule steps forward in whole cadences, and never waits more
+than two, so the failure and staleness sensors keep being fed.
+
+`sensor.caremate_account_last_successful_update` exposes `next_poll_at` and
+`poll_aligned_to_readings` so you can see what it has chosen.
+
 Press **Update now** on the CareMate account device to poll immediately
 without changing the interval.
+
+### Captured readings vs contact
+
+A watch sitting on its charger keeps uploading rows marked `is_wear: "0"`.
+Those prove it is still communicating but contain no measurement, and the
+CareMate dashboard does not plot them — which is why a charging watch looks
+like "no data since 4pm" there. The integration keeps the two ideas apart:
+
+- `sensor.<watch>_last_measurement` tracks the newest **captured** reading, so
+  it agrees with the dashboard.
+- `binary_sensor.<watch>_not_reporting` tracks the newest contact **of any
+  kind**, so putting the watch on charge does not raise a false alarm.
 
 ## Example: notify when updates fail
 

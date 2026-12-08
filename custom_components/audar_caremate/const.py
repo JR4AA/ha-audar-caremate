@@ -45,6 +45,13 @@ MAX_SCAN_INTERVAL_MINUTES: Final = 360
 # before the watch is called unworn.
 DEFAULT_WEAR_TIMEOUT_MINUTES: Final = 90
 
+# Adaptive polling. Readings arrive on a regular cadence, so a poll timed to
+# land shortly after the next expected one gets fresher data for exactly the
+# same number of requests as a free-running timer. The lag covers the gap
+# between a reading's timestamp and it appearing in the API.
+UPLOAD_LAG_MINUTES: Final = 5
+MIN_POLL_DELAY_MINUTES: Final = 5
+
 # Consecutive failed polls before the "update problem" binary sensor turns on.
 DEFAULT_FAILURE_THRESHOLD: Final = 3
 

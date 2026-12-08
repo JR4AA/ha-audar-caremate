@@ -197,3 +197,45 @@ def test_wear_flag_interpretation(is_wear, expected):
 def test_email_detection_matches_the_dashboard(account, is_email):
     """Login puts the account in either the email or the phone field."""
     assert bool(api._EMAIL_RE.match(account)) is is_email
+
+
+# --------------------------------------------------------------------------- #
+# Captured readings vs contact rows
+#
+# A watch on charge keeps uploading rows marked is_wear "0". Those prove it is
+# still communicating, but they are not measurements of anything -- which is
+# the distinction that made last_measurement read later than the dashboard.
+# --------------------------------------------------------------------------- #
+
+READINGS = [
+    {"time": "2026-12-08 16:00:00", "heartrate": "68", "is_wear": "1"},
+    {"time": "2026-12-08 17:00:00", "heartrate": "0", "is_wear": "0"},
+    {"time": "2026-12-08 18:00:00", "heartrate": "0", "is_wear": "0"},
+]
+
+
+def test_latest_record_returns_the_newest_row_of_any_kind():
+    assert api._latest_record(READINGS)["time"] == "2026-12-08 18:00:00"
+
+
+def test_latest_captured_skips_rows_marked_not_worn():
+    captured = api._latest_record(READINGS, captured_only=True)
+    assert captured["time"] == "2026-12-08 16:00:00"
+    assert captured["heartrate"] == "68"
+
+
+def test_latest_captured_is_none_when_nothing_was_captured():
+    assert api._latest_record(READINGS[1:], captured_only=True) is None
+
+
+def test_captured_filter_keeps_numeric_wear_flags():
+    rows = [{"time": "2026-12-08 16:00:00", "is_wear": 1}]
+    assert api._latest_record(rows, captured_only=True) is not None
+    rows = [{"time": "2026-12-08 16:00:00", "is_wear": 0}]
+    assert api._latest_record(rows, captured_only=True) is None
+
+
+def test_captured_filter_treats_a_missing_flag_as_captured():
+    """Absent is not zero: a row with no flag is a real reading."""
+    rows = [{"time": "2026-12-08 16:00:00", "heartrate": "70"}]
+    assert api._latest_record(rows, captured_only=True) is not None

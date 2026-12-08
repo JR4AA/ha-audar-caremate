@@ -77,6 +77,9 @@ class WatchWornBinarySensor(AudarWatchEntity, BinarySensorEntity):
                 if watch and watch.last_measurement
                 else None
             ),
+            "last_contact": (
+                watch.last_contact.isoformat() if watch and watch.last_contact else None
+            ),
         }
 
 
@@ -97,11 +100,15 @@ class WatchNotReportingBinarySensor(AudarWatchEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
-        """Return True when the watch's data has gone stale."""
+        """Return True when the watch has stopped talking to Audar at all.
+
+        Keyed on last contact rather than the last captured reading: a watch
+        sitting on charge still uploads rows, and that is not a fault.
+        """
         watch = self.watch
-        if watch is None or watch.last_measurement is None:
+        if watch is None or watch.last_contact is None:
             return None
-        age = dt_util.utcnow() - watch.last_measurement
+        age = dt_util.utcnow() - watch.last_contact
         return age > self.coordinator.wear_timeout * STALE_MULTIPLIER
 
 

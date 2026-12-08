@@ -21,6 +21,8 @@ from .const import (
     DEFAULT_SCAN_INTERVAL_MINUTES,
     DEFAULT_WEAR_TIMEOUT_MINUTES,
     DOMAIN,
+    MIN_POLL_DELAY_MINUTES,
+    UPLOAD_LAG_MINUTES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -55,6 +57,8 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
         self.last_success: datetime | None = None
         self.last_failure: datetime | None = None
         self.last_error: str | None = None
+        self.next_poll_at: datetime | None = None
+        self.poll_is_aligned: bool = False
 
         super().__init__(
             hass,
@@ -114,7 +118,62 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
         self.last_error = None
         self._localise_timestamps(watches)
         self._persist_known_devices(watches)
+        self._align_next_poll(watches)
         return watches
+
+    # ----------------------------------------------------------------- #
+    # Adaptive poll timing
+    # ----------------------------------------------------------------- #
+
+    def _align_next_poll(self, watches: dict[str, WatchData]) -> None:
+        """Phase-align the next poll to when a reading is actually due.
+
+        A free-running timer drifts anywhere within the measurement cycle, so
+        a reading can sit unseen for nearly a whole interval. Timing the poll
+        to land shortly after the next expected reading costs exactly the same
+        number of requests and cuts that latency to the upload lag.
+
+        The configured interval still sets the cadence; this only chooses the
+        phase. If we have no timestamps to go on, it falls back to the plain
+        interval.
+        """
+        cadence = timedelta(minutes=self.scan_interval_minutes)
+        floor = timedelta(minutes=MIN_POLL_DELAY_MINUTES)
+
+        stamps = [
+            watch.last_contact
+            for watch in watches.values()
+            if watch.last_contact is not None
+        ]
+        if not stamps:
+            self.update_interval = cadence
+            self.poll_is_aligned = False
+            self.next_poll_at = dt_util.utcnow() + cadence
+            return
+
+        now = dt_util.utcnow()
+        expected = max(stamps) + cadence + timedelta(minutes=UPLOAD_LAG_MINUTES)
+        if expected <= now:
+            # The watch may have been quiet for a long time, so step forward by
+            # whole cadences arithmetically rather than looping -- a watch
+            # silent for a week would otherwise spin thousands of iterations.
+            steps = int((now - expected) / cadence) + 1
+            expected += cadence * steps
+
+        # Clamp, never skip. An expected reading that falls inside the floor is
+        # still worth collecting a few minutes late; rolling it on by a whole
+        # cadence would miss it entirely, which is the opposite of the point.
+        delay = max(expected - now, floor)
+        # Never wait longer than one extra cadence: if the watch has stopped
+        # uploading, the failure and staleness sensors still need feeding.
+        delay = min(delay, cadence * 2)
+
+        self.update_interval = delay
+        self.next_poll_at = now + delay
+        self.poll_is_aligned = True
+        _LOGGER.debug(
+            "Next CareMate poll in %s (aligned to the expected reading)", delay
+        )
 
     @staticmethod
     def _localise_timestamps(watches: dict[str, WatchData]) -> None:
@@ -125,9 +184,12 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
         and it is what the user sees elsewhere in the UI.
         """
         for watch in watches.values():
-            stamp = watch.last_measurement
-            if stamp is not None and stamp.tzinfo is None:
-                watch.last_measurement = dt_util.as_utc(stamp)
+            if watch.last_measurement is not None and (
+                watch.last_measurement.tzinfo is None
+            ):
+                watch.last_measurement = dt_util.as_utc(watch.last_measurement)
+            if watch.last_contact is not None and watch.last_contact.tzinfo is None:
+                watch.last_contact = dt_util.as_utc(watch.last_contact)
 
     def _persist_known_devices(self, watches: dict[str, WatchData]) -> None:
         """Cache the fleet in the config entry.
@@ -206,6 +268,8 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
             return None
         if watch.worn is not None:
             return watch.worn
+        # Only a captured reading implies a wrist. A contact row does not: the
+        # watch keeps uploading those while it sits on charge.
         if watch.last_measurement is None:
             return None
         return (dt_util.utcnow() - watch.last_measurement) <= self.wear_timeout
