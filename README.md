@@ -90,15 +90,16 @@ attribute reads `reported_by_dashboard` in this case.
 
 If a watch has uploaded nothing carrying the flag, wear falls back to **upload
 recency**: the watch only measures while it is on a wrist, so a watch that has
-uploaded within the wear timeout (default 150 minutes) is treated as worn. The
-`source` attribute then reads `inferred_from_last_upload`. Tune the timeout in
-the integration's options if the watch's measurement interval is not hourly.
+uploaded within the wear timeout is treated as worn. The `source` attribute
+then reads `inferred_from_last_upload`. The default of 90 minutes allows three
+half-hourly measurements to be missed; tune it in the integration's options if
+the watch's measurement interval is set differently.
 
 ## Polling
 
 Default every **30 minutes**, configurable from 5 minutes upward. There is
-little point going faster: the watch measures at most hourly and batches its
-uploads over NB-IoT/LTE-M, so more frequent polling only risks the vendor
+little point going faster: the watch measures at most every half hour and
+batches its uploads over NB-IoT/LTE-M, so more frequent polling only risks the vendor
 rate-limiting you.
 
 ## Example: notify when updates fail

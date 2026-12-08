@@ -22,9 +22,9 @@ CONF_KNOWN_DEVICES: Final = "known_devices"
 
 # Defaults.
 #
-# The watch measures hourly at most and uploads over NB-IoT/LTE-M, so there is
-# nothing to gain from polling the API aggressively -- and plenty to lose if
-# the vendor rate-limits us.
+# The watch measures at most every half hour and uploads over NB-IoT/LTE-M, so
+# there is nothing to gain from polling the API aggressively -- and plenty to
+# lose if the vendor rate-limits us.
 #
 # Note the API host is not the dashboard host: the web app is served from
 # caremate.audarhealth.com but talks to www.audartechnology.cn.
@@ -34,10 +34,12 @@ DEFAULT_BASE_URL: Final = "https://www.audartechnology.cn"
 DEFAULT_SCAN_INTERVAL_MINUTES: Final = 30
 MIN_SCAN_INTERVAL_MINUTES: Final = 5
 
-# How long after the last upload we stop claiming the watch is worn, when the
-# dashboard does not give us an explicit wear flag. The watch only measures on
-# a wrist, so "it measured recently" is a decent proxy for "it is being worn".
-DEFAULT_WEAR_TIMEOUT_MINUTES: Final = 150
+# How long after the last upload we stop claiming the watch is worn, when no
+# measurement carried an explicit wear flag. The watch only measures on a
+# wrist, so "it measured recently" is a decent proxy for "it is being worn".
+# Measurements come at most every half hour, so this allows three to be missed
+# before the watch is called unworn.
+DEFAULT_WEAR_TIMEOUT_MINUTES: Final = 90
 
 # Consecutive failed polls before the "update problem" binary sensor turns on.
 DEFAULT_FAILURE_THRESHOLD: Final = 3

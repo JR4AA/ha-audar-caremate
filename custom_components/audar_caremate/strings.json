@@ -35,7 +35,7 @@
     "step": {
       "init": {
         "title": "CareMate options",
-        "description": "The watch measures at most hourly and uploads over its own mobile connection, so there is little point polling the dashboard frequently.",
+        "description": "The watch measures at most every half hour and uploads over its own mobile connection, so there is little point polling frequently.",
         "data": {
           "scan_interval_minutes": "Polling interval (minutes)",
           "wear_timeout_minutes": "Treat as not worn after (minutes)",
