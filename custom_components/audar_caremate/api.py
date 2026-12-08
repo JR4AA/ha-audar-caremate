@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -50,6 +51,7 @@ ENDPOINT_LOGIN = "/caremate/login/loginAct"
 ENDPOINT_DEVICES = "/caremate/user/getUserImeiinfo"
 ENDPOINT_BATTERY = "/caremate/Healthdata/getWatchBattery"
 ENDPOINT_HEALTH = "/caremate/Healthdata/{metric}"
+ENDPOINT_WATCH_CONFIG = "/caremate/Deviceconfig/getWatchConfig"
 
 # Heart rate is the densest measurement the watch uploads, which makes it the
 # most reliable carrier of the per-reading ``is_wear`` flag.
@@ -93,6 +95,9 @@ class WatchData:
     last_measurement: datetime | None = None
     last_contact: datetime | None = None
     powered_off: bool | None = None
+    # How often the watch itself is set to measure/upload, in minutes, as
+    # configured on the watch rather than guessed by us.
+    measurement_interval_minutes: int | None = None
     model: str | None = None
     firmware: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
@@ -252,6 +257,7 @@ class AudarCareMateClient:
             # so these are best-effort -- except for auth errors, which mean
             # the whole poll is doomed and should surface as such.
             await self._augment_battery(watch)
+            await self._augment_config(watch)
             await self._augment_wear(watch)
 
             watches[imei] = watch
@@ -284,6 +290,30 @@ class AudarCareMateClient:
         if shutdown not in (None, ""):
             watch.powered_off = str(shutdown) != "0"
         watch.raw["battery"] = info
+
+    async def _augment_config(self, watch: WatchData) -> None:
+        """Read the watch's own measurement schedule.
+
+        Far better than assuming a cadence: the watch knows how often it is
+        set to measure and upload, and the dashboard exposes it. Polling can
+        then follow the device rather than a number we picked.
+        """
+        try:
+            body = await self._post(ENDPOINT_WATCH_CONFIG, {"imei": watch.imei})
+        except AudarAuthError:
+            raise
+        except AudarError as err:
+            _LOGGER.debug("Watch config lookup failed for %s: %s", watch.imei, err)
+            return
+
+        if _status_of(body) != STATUS_OK:
+            return
+        info = body.get("info")
+        if not isinstance(info, dict):
+            return
+
+        watch.measurement_interval_minutes = _parse_interval(info)
+        watch.raw["config"] = info
 
     async def _augment_wear(self, watch: WatchData) -> None:
         """Add wear state and last upload time from recent measurements."""
@@ -361,6 +391,38 @@ def _parse_battery(value: Any) -> int | None:
         _LOGGER.debug("Unparseable battery value: %r", value)
         return None
     return int(max(0.0, min(100.0, level)))
+
+
+def _parse_interval(config: dict[str, Any]) -> int | None:
+    """Return how often the watch measures, in minutes.
+
+    measurement_interval is per-metric (a list, or a comma-separated string)
+    and health_upload_interval is how often those are sent. The slowest of
+    them is what governs when new data can actually appear, so take the
+    maximum rather than the minimum -- polling faster than the slowest
+    contributor just re-reads what we already have.
+    """
+    candidates: list[float] = []
+
+    raw = config.get("measurement_interval")
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    if isinstance(raw, list):
+        for item in raw:
+            try:
+                candidates.append(float(str(item).strip()))
+            except (TypeError, ValueError):
+                continue
+
+    upload = config.get("health_upload_interval")
+    if upload not in (None, ""):
+        with suppress(TypeError, ValueError):
+            candidates.append(float(str(upload).strip()))
+
+    usable = [c for c in candidates if 1 <= c <= 1440]
+    if not usable:
+        return None
+    return int(max(usable))
 
 
 def _parse_time(value: Any) -> datetime | None:

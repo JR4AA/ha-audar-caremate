@@ -108,9 +108,25 @@ measurement interval: polling faster can only re-read a reading you already
 have, while risking the vendor rate-limiting you. Six hours is the ceiling
 because beyond that a flat battery could go unnoticed for most of a day.
 
+### The watch's own schedule drives the cadence
+
+The integration reads `/caremate/Deviceconfig/getWatchConfig`, which exposes
+the watch's `measurement_interval` (per metric, in minutes) and
+`health_upload_interval`. It uses the slowest of those, because polling faster
+than the slowest contributor only re-reads values already held.
+
+The configured option then acts as a floor, not a target: the cadence is the
+**slower** of the two. The option is the user saying "no more often than
+this"; the watch's schedule is the data saying "nothing new before this". So
+on a watch set to 60-minute measurement, a 30-minute setting still polls
+hourly — there is simply nothing to gain from the extra request.
+
+`sensor.caremate_account_last_successful_update` exposes both as
+`configured_interval_minutes` and `watch_reported_interval_minutes`.
+
 ### Polls are phase-aligned to the readings
 
-The interval sets the *cadence*; the integration chooses the *phase*. After
+The cadence above sets the spacing; the integration chooses the *phase*. After
 each poll it works out when the next reading is due — last contact plus one
 cadence plus a short upload lag — and schedules itself to land just after it.
 
@@ -120,8 +136,8 @@ same number of requests and cuts that latency to the upload lag. If the watch
 goes quiet the schedule steps forward in whole cadences, and never waits more
 than two, so the failure and staleness sensors keep being fed.
 
-`sensor.caremate_account_last_successful_update` exposes `next_poll_at` and
-`poll_aligned_to_readings` so you can see what it has chosen.
+`next_poll_at` and `poll_aligned_to_readings` are exposed on the same sensor
+so you can see what it has chosen.
 
 Press **Update now** on the CareMate account device to poll immediately
 without changing the interval.

@@ -178,7 +178,8 @@ class LastSuccessfulUpdateSensor(AudarAccountEntity, SensorEntity):
                 else None
             ),
             "poll_aligned_to_readings": coordinator.poll_is_aligned,
-            "interval_minutes": coordinator.scan_interval_minutes,
+            "configured_interval_minutes": coordinator.scan_interval_minutes,
+            "watch_reported_interval_minutes": coordinator.watch_interval_minutes,
         }
 
 

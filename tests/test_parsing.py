@@ -239,3 +239,39 @@ def test_captured_filter_treats_a_missing_flag_as_captured():
     """Absent is not zero: a row with no flag is a real reading."""
     rows = [{"time": "2026-12-08 16:00:00", "heartrate": "70"}]
     assert api._latest_record(rows, captured_only=True) is not None
+
+
+# --------------------------------------------------------------------------- #
+# The watch's own measurement schedule
+# --------------------------------------------------------------------------- #
+
+
+def test_interval_from_the_per_metric_list():
+    assert api._parse_interval({"measurement_interval": ["60", "60", "60", "60"]}) == 60
+
+
+def test_interval_takes_the_slowest_contributor():
+    """Polling faster than the slowest metric only re-reads known values."""
+    cfg = {"measurement_interval": ["30", "60", "30", "120"]}
+    assert api._parse_interval(cfg) == 120
+
+
+def test_interval_accepts_a_comma_separated_string():
+    assert api._parse_interval({"measurement_interval": "30,30,60,30"}) == 60
+
+
+def test_interval_considers_the_upload_interval_too():
+    cfg = {"measurement_interval": ["30", "30"], "health_upload_interval": "60"}
+    assert api._parse_interval(cfg) == 60
+
+
+def test_interval_ignores_junk_and_out_of_range_values():
+    assert (
+        api._parse_interval({"measurement_interval": ["", "abc", "0", "99999"]}) is None
+    )
+    assert api._parse_interval({"measurement_interval": ["abc", "45"]}) == 45
+
+
+def test_interval_absent_is_none():
+    assert api._parse_interval({}) is None
+    assert api._parse_interval({"health_upload_interval": ""}) is None

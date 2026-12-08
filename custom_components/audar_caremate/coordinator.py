@@ -59,6 +59,7 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
         self.last_error: str | None = None
         self.next_poll_at: datetime | None = None
         self.poll_is_aligned: bool = False
+        self.watch_interval_minutes: int | None = None
 
         super().__init__(
             hass,
@@ -125,6 +126,25 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
     # Adaptive poll timing
     # ----------------------------------------------------------------- #
 
+    def _cadence(self, watches: dict[str, WatchData]) -> timedelta:
+        """Return how long to leave between polls.
+
+        The watch reports its own measurement schedule, so prefer that over a
+        number we picked. Takes the slower of the two: the configured interval
+        is the user saying "no more often than this", and the watch's schedule
+        is the data saying "nothing new before this".
+        """
+        configured = self.scan_interval_minutes
+        reported = [
+            watch.measurement_interval_minutes
+            for watch in watches.values()
+            if watch.measurement_interval_minutes
+        ]
+        self.watch_interval_minutes = min(reported) if reported else None
+        if not reported:
+            return timedelta(minutes=configured)
+        return timedelta(minutes=max(configured, min(reported)))
+
     def _align_next_poll(self, watches: dict[str, WatchData]) -> None:
         """Phase-align the next poll to when a reading is actually due.
 
@@ -137,7 +157,7 @@ class AudarCareMateCoordinator(DataUpdateCoordinator[dict[str, WatchData]]):
         phase. If we have no timestamps to go on, it falls back to the plain
         interval.
         """
-        cadence = timedelta(minutes=self.scan_interval_minutes)
+        cadence = self._cadence(watches)
         floor = timedelta(minutes=MIN_POLL_DELAY_MINUTES)
 
         stamps = [
